@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<title>three.js - games - pacman</title>
+		<meta charset=utf-8 />
+		<meta name="viewport" content="width=device-width, user-scalable=no, minimum-scale=1.0, maximum-scale=1.0">
+		<link type="text/css" rel="stylesheet" href="main.css">
+		<style>
+			#score-board {
+				position: absolute;
+				top: 10px;
+				left: 10px;
+				color: white;
+				font-family: monospace;
+				font-size: 20px;
+				font-weight: bold;
+				z-index: 100;
+			}
+			#game-over {
+				position: absolute;
+				top: 50%;
+				left: 50%;
+				transform: translate(-50%, -50%);
+				color: yellow;
+				font-family: monospace;
+				font-size: 40px;
+				font-weight: bold;
+				display: none;
+				z-index: 100;
+				text-align: center;
+				background: rgba(0, 0, 0, 0.8);
+				padding: 20px;
+				border: 2px solid white;
+			}
+		</style>
+	</head>
+	<body>
+		<div id="score-board">SCORE: 0</div>
+		<div id="game-over">GAME OVER<br><span style="font-size: 20px">Press SPACE to Restart</span></div>
+		<div id="container"></div>
+
+		<!-- Import maps polyfill -->
+		<!-- Remove this when import maps will be widely supported -->
+		<script async src="https://unpkg.com/es-module-shims@1.3.6/dist/es-module-shims.js"></script>
+
+		<script type="importmap">
+			{
+				"imports": {
+					"three": "../build/three.module.js"
+				}
+			}
+		</script>
+
+		<script type="module">
+
+			import * as THREE from 'three';
+
+			// Configuration
+			const CELL_SIZE = 1;
+			const SPEED = 5; // units per second
+			const GHOST_SPEED = 3;
+			const DOT_RADIUS = 0.1;
+			const PACMAN_RADIUS = 0.3;
+			const GHOST_RADIUS = 0.3;
+
+			// 1 = Wall, 0 = Dot, 2 = Empty, 3 = Ghost Spawn, 9 = Pacman Spawn
+			// 19x17
+			const LEVEL = [
+				[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+				[1,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,1],
+				[1,0,1,1,0,1,1,1,0,1,0,1,1,1,0,1,1,0,1],
+				[1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+				[1,0,1,1,0,1,0,1,1,1,1,1,0,1,0,1,1,0,1],
+				[1,0,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0,0,1],
+				[1,1,1,1,0,1,1,1,2,1,2,1,1,1,0,1,1,1,1],
+				[1,1,1,1,0,1,2,2,2,3,2,2,2,1,0,1,1,1,1],
+				[1,0,0,0,0,0,0,1,1,2,1,1,0,0,0,0,0,0,1],
+				[1,1,1,1,0,1,0,1,2,2,2,1,0,1,0,1,1,1,1],
+				[1,1,1,1,0,1,0,1,1,1,1,1,0,1,0,1,1,1,1],
+				[1,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,1],
+				[1,0,1,1,0,1,1,1,0,1,0,1,1,1,0,1,1,0,1],
+				[1,0,0,1,0,0,0,0,0,9,0,0,0,0,0,1,0,0,1],
+				[1,1,0,1,0,1,0,1,1,1,1,1,0,1,0,1,0,1,1],
+				[1,0,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0,0,1],
+				[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
+			];
+
+			let camera, scene, renderer;
+			let pacman;
+			let ghosts = [];
+			let dots = [];
+
+			let score = 0;
+			let gameOver = false;
+			let won = false;
+
+			// Game State
+			const currentDir = new THREE.Vector3(0, 0, 0); // Current movement direction
+			const nextDir = new THREE.Vector3(0, 0, 0); // Queued direction
+
+			const clock = new THREE.Clock();
+			const scoreElement = document.getElementById('score-board');
+			const gameOverElement = document.getElementById('game-over');
+
+			init();
+			animate();
+
+			function init() {
+
+				const container = document.getElementById( 'container' );
+
+				// Scene
+				scene = new THREE.Scene();
+				scene.background = new THREE.Color( 0x000000 );
+
+				// Camera
+				const mapWidth = LEVEL[0].length * CELL_SIZE;
+				const mapHeight = LEVEL.length * CELL_SIZE;
+
+				const aspect = window.innerWidth / window.innerHeight;
+				camera = new THREE.PerspectiveCamera( 60, aspect, 0.1, 100 );
+				// Center camera
+				camera.position.set( mapWidth / 2 - 0.5, 14, mapHeight / 2 + 6 );
+				camera.lookAt( mapWidth / 2 - 0.5, 0, mapHeight / 2 );
+
+				// Renderer
+				renderer = new THREE.WebGLRenderer( { antialias: true } );
+				renderer.setSize( window.innerWidth, window.innerHeight );
+				container.appendChild( renderer.domElement );
+
+				// Lights
+				const ambientLight = new THREE.AmbientLight( 0xffffff, 0.3 );
+				scene.add( ambientLight );
+
+				const dirLight = new THREE.DirectionalLight( 0xffffff, 0.8 );
+				dirLight.position.set( 10, 20, 10 );
+				scene.add( dirLight );
+
+				const light2 = new THREE.PointLight( 0xffffff, 0.5, 20 );
+				light2.position.set( mapWidth/2, 10, mapHeight/2 );
+				scene.add( light2 );
+
+				// Build Level
+				buildLevel();
+
+				// Event Listeners
+				window.addEventListener( 'resize', onWindowResize );
+				document.addEventListener( 'keydown', onKeyDown );
+
+			}
+
+			function buildLevel() {
+
+				// Clear existing
+				while(scene.children.length > 0){
+					scene.remove(scene.children[0]);
+				}
+				// Add lights back
+				const ambientLight = new THREE.AmbientLight( 0xffffff, 0.3 );
+				scene.add( ambientLight );
+				const dirLight = new THREE.DirectionalLight( 0xffffff, 0.8 );
+				dirLight.position.set( 10, 20, 10 );
+				scene.add( dirLight );
+				const mapWidth = LEVEL[0].length * CELL_SIZE;
+				const mapHeight = LEVEL.length * CELL_SIZE;
+				const light2 = new THREE.PointLight( 0xffffff, 0.5, 20 );
+				light2.position.set( mapWidth/2, 10, mapHeight/2 );
+				scene.add( light2 );
+
+				dots = [];
+				ghosts = [];
+				score = 0;
+				updateScore();
+				gameOver = false;
+				won = false;
+				gameOverElement.style.display = 'none';
+
+				const boxGeo = new THREE.BoxGeometry( CELL_SIZE, CELL_SIZE, CELL_SIZE );
+				const wallMat = new THREE.MeshLambertMaterial( { color: 0x1919A6 } ); // Blue walls
+				const dotGeo = new THREE.SphereGeometry( DOT_RADIUS );
+				const dotMat = new THREE.MeshBasicMaterial( { color: 0xffb8ae } );
+
+				const pacmanGeo = new THREE.SphereGeometry( PACMAN_RADIUS );
+				const pacmanMat = new THREE.MeshLambertMaterial( { color: 0xffff00 } );
+
+				const ghostGeo = new THREE.SphereGeometry( GHOST_RADIUS );
+				const ghostColors = [0xff0000, 0xffb8ff, 0x00ffff, 0xffb852]; // Blinky, Pinky, Inky, Clyde
+
+				for ( let z = 0; z < LEVEL.length; z ++ ) {
+					for ( let x = 0; x < LEVEL[z].length; x ++ ) {
+						const type = LEVEL[z][x];
+						const posX = x * CELL_SIZE;
+						const posZ = z * CELL_SIZE;
+
+						if ( type === 1 ) {
+							const wall = new THREE.Mesh( boxGeo, wallMat );
+							wall.position.set( posX, CELL_SIZE / 2, posZ );
+							scene.add( wall );
+						} else if ( type === 0 ) {
+							const dot = new THREE.Mesh( dotGeo, dotMat );
+							dot.position.set( posX, CELL_SIZE / 2, posZ );
+							scene.add( dot );
+							dots.push( { mesh: dot, x: x, z: z, active: true } );
+						} else if ( type === 3 ) {
+							const color = ghostColors[ghosts.length % ghostColors.length];
+							const ghostMat = new THREE.MeshLambertMaterial( { color: color } );
+							const ghost = new THREE.Mesh( ghostGeo, ghostMat );
+							ghost.position.set( posX, CELL_SIZE / 2 + 0.2, posZ );
+							scene.add( ghost );
+							// Initial direction
+							const dirs = [new THREE.Vector3(1,0,0), new THREE.Vector3(-1,0,0)];
+							const dir = dirs[Math.floor(Math.random()*dirs.length)];
+							ghosts.push( { mesh: ghost, dir: dir, nextDir: dir.clone() } );
+						} else if ( type === 9 ) {
+							if (!pacman) {
+								pacman = new THREE.Mesh( pacmanGeo, pacmanMat );
+								scene.add( pacman );
+							}
+							pacman.position.set( posX, CELL_SIZE / 2, posZ );
+							currentDir.set(0,0,0);
+							nextDir.set(0,0,0);
+						}
+					}
+				}
+			}
+
+			function onWindowResize() {
+
+				camera.aspect = window.innerWidth / window.innerHeight;
+				camera.updateProjectionMatrix();
+
+				renderer.setSize( window.innerWidth, window.innerHeight );
+
+			}
+
+			function onKeyDown( event ) {
+
+				if (gameOver || won) {
+					if (event.code === 'Space') {
+						buildLevel();
+					}
+					return;
+				}
+
+				switch ( event.code ) {
+
+					case 'ArrowUp':
+					case 'KeyW':
+						nextDir.set( 0, 0, -1 );
+						break;
+
+					case 'ArrowDown':
+					case 'KeyS':
+						nextDir.set( 0, 0, 1 );
+						break;
+
+					case 'ArrowLeft':
+					case 'KeyA':
+						nextDir.set( -1, 0, 0 );
+						break;
+
+					case 'ArrowRight':
+					case 'KeyD':
+						nextDir.set( 1, 0, 0 );
+						break;
+
+				}
+
+			}
+
+			function getTile(x, z) {
+				const col = Math.round(x / CELL_SIZE);
+				const row = Math.round(z / CELL_SIZE);
+				return { col, row };
+			}
+
+			function isWall(col, row) {
+				if (row < 0 || row >= LEVEL.length || col < 0 || col >= LEVEL[0].length) return true;
+				return LEVEL[row][col] === 1;
+			}
+
+			function updateScore() {
+				scoreElement.innerText = 'SCORE: ' + score;
+			}
+
+			function checkWin() {
+				const activeDots = dots.filter(d => d.active).length;
+				if (activeDots === 0) {
+					won = true;
+					gameOver = true;
+					gameOverElement.innerHTML = 'YOU WIN!<br><span style="font-size: 20px">Press SPACE to Restart</span>';
+					gameOverElement.style.display = 'block';
+					gameOverElement.style.color = 'green';
+				}
+			}
+
+			function animate() {
+
+				requestAnimationFrame( animate );
+
+				const dt = clock.getDelta();
+
+				if ( ! gameOver && pacman ) {
+
+					const moveDist = SPEED * dt;
+
+					// Pacman Movement
+
+					// Current position in grid units
+					const px = pacman.position.x / CELL_SIZE;
+					const pz = pacman.position.z / CELL_SIZE;
+
+					const col = Math.round(px);
+					const row = Math.round(pz);
+
+					// Distance from center of current tile
+					const distToCenter = Math.sqrt(Math.pow(px - col, 2) + Math.pow(pz - row, 2));
+
+					// Turn logic
+					// Only allow turning when close to center of a tile
+					if (distToCenter < 0.1) {
+						// Try to change direction
+						if (nextDir.lengthSq() > 0) {
+							if (!isWall(col + nextDir.x, row + nextDir.z)) {
+								currentDir.copy(nextDir);
+								// Snap to center to avoid drifting
+								pacman.position.x = col * CELL_SIZE;
+								pacman.position.z = row * CELL_SIZE;
+							}
+						}
+
+						// Check if wall ahead
+						if (isWall(col + currentDir.x, row + currentDir.z)) {
+							currentDir.set(0,0,0);
+							// Snap
+							pacman.position.x = col * CELL_SIZE;
+							pacman.position.z = row * CELL_SIZE;
+						}
+					}
+
+					pacman.position.addScaledVector(currentDir, moveDist);
+
+					// Eat dots
+					const eatThreshold = 0.2;
+					for (let i = 0; i < dots.length; i++) {
+						const dot = dots[i];
+						if (dot.active) {
+							const dx = pacman.position.x - dot.mesh.position.x;
+							const dz = pacman.position.z - dot.mesh.position.z;
+							if (dx*dx + dz*dz < eatThreshold * eatThreshold) {
+								dot.active = false;
+								dot.mesh.visible = false;
+								score += 10;
+								updateScore();
+								checkWin();
+							}
+						}
+					}
+
+					// Ghosts Logic
+					for (let ghost of ghosts) {
+						const gx = ghost.mesh.position.x / CELL_SIZE;
+						const gz = ghost.mesh.position.z / CELL_SIZE;
+						const gCol = Math.round(gx);
+						const gRow = Math.round(gz);
+						const gDistToCenter = Math.sqrt(Math.pow(gx - gCol, 2) + Math.pow(gz - gRow, 2));
+
+						if (gDistToCenter < 0.1) {
+							// Choose new direction
+							const validDirs = [];
+							const dirs = [
+								new THREE.Vector3(1, 0, 0),
+								new THREE.Vector3(-1, 0, 0),
+								new THREE.Vector3(0, 0, 1),
+								new THREE.Vector3(0, 0, -1)
+							];
+
+							for (let d of dirs) {
+								// Don't reverse direction unless necessary
+								if (d.x === -ghost.dir.x && d.z === -ghost.dir.z) continue;
+								if (!isWall(gCol + d.x, gRow + d.z)) {
+									validDirs.push(d);
+								}
+							}
+
+							if (validDirs.length === 0) {
+								// Dead end, reverse
+								ghost.dir.negate();
+							} else {
+								// Simple Random AI
+								ghost.dir = validDirs[Math.floor(Math.random() * validDirs.length)];
+							}
+
+							// Snap
+							ghost.mesh.position.x = gCol * CELL_SIZE;
+							ghost.mesh.position.z = gRow * CELL_SIZE;
+						}
+
+						ghost.mesh.position.addScaledVector(ghost.dir, GHOST_SPEED * dt);
+
+						// Collision with Pacman
+						const pdx = pacman.position.x - ghost.mesh.position.x;
+						const pdz = pacman.position.z - ghost.mesh.position.z;
+						if (pdx*pdx + pdz*pdz < (PACMAN_RADIUS + GHOST_RADIUS)*(PACMAN_RADIUS + GHOST_RADIUS)) {
+							gameOver = true;
+							gameOverElement.innerHTML = 'GAME OVER<br><span style="font-size: 20px">Press SPACE to Restart</span>';
+							gameOverElement.style.display = 'block';
+							gameOverElement.style.color = 'red';
+						}
+					}
+				}
+
+				renderer.render( scene, camera );
+
+			}
+
+		</script>
+	</body>
+</html>
